@@ -1,7 +1,6 @@
 with Ada.Text_IO; use Ada.Text_IO;
 with Ada.Command_Line; use Ada.Command_Line;
 with Ada.Text_IO.Unbounded_IO; use Ada.Text_IO.Unbounded_IO;
-with Ada.Strings; use Ada.Strings;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Containers.Ordered_Maps;
@@ -51,10 +50,10 @@ procedure December_01 is
       Close (Input_File);
    end Read_Input;
 
-   function Part_One (Frequency_List : in Frequency_Lists.List) return Positive is
+   function Part_One (Frequency_List : in Frequency_Lists.List) return IDs is
 
-   Product : Positive := 1;
-   F : Frequency_Lists.Cursor;
+      Product : IDs := 1;
+      F : Frequency_Lists.Cursor;
 
    begin -- Part_One
       F := Last (Frequency_List);
@@ -65,10 +64,10 @@ procedure December_01 is
       return Product;
    end Part_One;
 
-   function Part_Two (Frequency_List : in Frequency_Lists.List) return Positive is
-   
-   Product : Positive := 1;
-   F : Frequency_Lists.Cursor;
+   function Part_Two (Frequency_List : in Frequency_Lists.List) return IDs is
+
+      Product : IDs := 1;
+      F : Frequency_Lists.Cursor;
 
    begin -- Part_Two
       F := First (Frequency_List);
