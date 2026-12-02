@@ -104,6 +104,16 @@ procedure December_02 is
 
    begin -- Part_Two
       Build (Instruction_List, Colour_Count);
+      --  The example vvvvvv exposed an edge case that was not handled causing
+      --  an exception to be raised in Part_Two.
+      if not Contains (Colour_Count, Current) then
+         Next := Most_Distant (Current, Colour_Count);
+         Result := @ + Move_Distance (Current, Next);
+         Colour_Count (Next) := @ - 1;
+         --  Moving to Next has effectively used up one of the Next Colours
+         --  elements, thus the count is reduced by one.
+         Current := Next;
+      end if; -- not Contains (Colour_Count, Current)
       loop -- Process one Colour
          Result := @ + Max_Step * (Colour_Count (Current));
          Delete (Colour_Count, Current);
