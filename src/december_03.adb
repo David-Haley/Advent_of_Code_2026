@@ -144,6 +144,10 @@ procedure December_03 is
          Corner_A := (X + Side - Rotation, Y + Rotation);
          Corner_B := (Corner_A.X - Rotation, Corner_A.Y + Side - Rotation);
          Corner_C := (Corner_B.X - (Side - Rotation), Corner_B.Y - Rotation);
+         --  The tests for closure were provided for debugging purposes and
+         --  never raised an exception and are included here for refrence
+         --  purposes. Some reduction in run time could be obtained by their
+         --  removal.
          if X /= Corner_C.X + Rotation then
             raise Program_Error with "X closure failure Side :" & Side'Img &
               " Rotation :" & Rotation'Img & " X :" & X'Img & " Corner_C.X :" &
@@ -151,7 +155,7 @@ procedure December_03 is
          end if; -- X /= Corner_C.X + Rotation
          if Y /= Corner_C.Y - (Side - Rotation) then
             raise Program_Error with "Y closure failure Side :" & Side'Img &
-              " Rotation :" & Rotation'Img & " Y :" & X'Img & " Corner_C.Y :" &
+              " Rotation :" & Rotation'Img & " Y :" & Y'Img & " Corner_C.Y :" &
               Test_Ordinates'Image (Corner_C.Y - (Side - Rotation));
          end if; -- Y /= Corner_C.Y - (Side - Rotation)
          return Is_Valid (Corner_A) and then Is_Valid (Corner_B) and then
@@ -167,13 +171,8 @@ procedure December_03 is
       Clear (Square_Store);
       for T in Iterate (Forest.Tree) loop
          Side_Limit := Manhattan ((Forest.X, Forest.Y), Element (T));
-         if Side_Limit < Manhattan ((Ordinates'First, Forest.Y), Element (T))
-         then
-            Side_Limit := Manhattan ((Ordinates'First, Forest.Y), Element (T));
-         end if; -- Side_Limit < Manhattan ((Ordinates'First, Forest.Y), ...
-         --  Side_Limit has been set to ensure full coverage, a better
-         --  heuristic probably exists but the Is_Valid test will quickly
-         --  eliminate out of bounds corners.
+         --  Side_Limit has been set to ensure full coverage and the Is_Valid
+         --  test will quickly eliminate out of bounds corners.
          for Side in Ordinates range 1 .. Side_Limit loop
             for Rotation in Natural range 0 .. Side - 1 loop
                if Is_Square (T, Side, Rotation) then
