@@ -97,7 +97,7 @@ procedure December_03 is
          --  the defined Forest.
          for Side in Ordinates range 1 .. Side_Limit loop
             if Is_Square (T, Side) then
-               Include (Square_Store, T, (T.X + Side, T.Y + Side));
+               Include (Square_Store, (T, (T.X + Side, T.Y + Side)));
             end if; -- Is_Square (T, Side)
          end loop; -- Side in Ordinates range 1 .. Side_Limit
       end loop; -- T of Forest.Tree
@@ -175,9 +175,8 @@ procedure December_03 is
          for Side in Ordinates range 1 .. Side_Limit loop
             for Rotation in Natural range 0 .. Side - 1 loop
                if Is_Square (T, Side, Rotation) then
-                  Include (Square_Store, (Element (T),
-                           (Element (T).X + Side - 2 * Rotation,
-                            Element (T).Y + Side)));
+                  Include (Square_Store, (T,
+                  (T.X + Side - 2 * Rotation, T.Y + Side)));
                end if; -- Is_Square (T, Side)
             end loop; -- Rotation in Natural range 0 .. Side - 1
          end loop; -- Side in Ordinates range 1 .. Side_Limit

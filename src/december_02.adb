@@ -58,7 +58,7 @@ procedure December_02 is
    begin -- Part_One
       for I of Instruction_List loop
          Result := @ + Move_Distance (Current, I);
-         Current := Element I;
+         Current := I;
       end loop; -- I of Instruction_List
       return Result;
    end Part_One;
