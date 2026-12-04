@@ -56,10 +56,10 @@ procedure December_02 is
       Current : Colours := R;
 
    begin -- Part_One
-      for I in Iterate (Instruction_List) loop
-         Result := @ + Move_Distance (Current, Element (I));
-         Current := Element (I);
-      end loop; -- I in Iterate (Instruction_List)
+      for I of Instruction_List loop
+         Result := @ + Move_Distance (Current, I);
+         Current := Element I;
+      end loop; -- I of Instruction_List
       return Result;
    end Part_One;
 
@@ -71,13 +71,13 @@ procedure December_02 is
 
       begin -- Build
          Clear (Colour_Count);
-         for C in Iterate (Instruction_List) loop
-            if Contains (Colour_Count, Element (C)) then
-               Colour_Count (Element (C)) := @ + 1;
+         for C of Instruction_List loop
+            if Contains (Colour_Count, C) then
+               Colour_Count (C) := @ + 1;
             else
-               Insert (Colour_Count, Element (C), 1);
-            end if; -- Contains (Colour_Count, Element (C))
-         end loop; -- C in Iterate (Instruction_List)
+               Insert (Colour_Count, C, 1);
+            end if; -- Contains (Colour_Count, C)
+         end loop; -- C of Instruction_List
       end Build;
 
       function Most_Distant (Current : Colours;

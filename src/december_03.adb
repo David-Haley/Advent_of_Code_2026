@@ -70,11 +70,11 @@ procedure December_03 is
    procedure Find_Squares (Forest : in Forests;
                            Square_Store : out Square_Stores.Set) is
 
-      function Is_Square (T : in Trees.Cursor;
+      function Is_Square (T : in Coordinates;
                           Side : in Ordinates) return Boolean is
 
-         X : constant Ordinates := Element (T).X;
-         Y : constant Ordinates := Element (T).Y;
+         X : constant Ordinates := T.X;
+         Y : constant Ordinates := T.Y;
 
       begin -- Is_Square
          --  We know that there is a tree at (X, Y) so only the other three
@@ -88,20 +88,19 @@ procedure December_03 is
 
    begin -- Find_Squares
       Clear (Square_Store);
-      for T in Iterate (Forest.Tree) loop
-         Side_Limit := Forest.X - Element (T).X;
-         if Side_Limit > Forest.Y - Element (T).Y then
-            Side_Limit := Forest.Y - Element (T).Y;
-         end if; -- Side_Limit > Forest.Y - Element (T).Y
+      for T of Forest.Tree loop
+         Side_Limit := Forest.X - T.X;
+         if Side_Limit > Forest.Y - T.Y then
+            Side_Limit := Forest.Y - T.Y;
+         end if; -- Side_Limit > Forest.Y - T.Y
          --  Side_Limit is now such that all corners will at least lie within
          --  the defined Forest.
          for Side in Ordinates range 1 .. Side_Limit loop
             if Is_Square (T, Side) then
-               Include (Square_Store, (Element (T),
-                        (Element (T).X + Side, Element (T).Y + Side)));
+               Include (Square_Store, T, (T.X + Side, T.Y + Side));
             end if; -- Is_Square (T, Side)
          end loop; -- Side in Ordinates range 1 .. Side_Limit
-      end loop; -- T in Iterate (Forest.Tree)
+      end loop; -- T of Forest.Tree
    end Find_Squares;
 
    procedure Find_Rotated_Squares (Forest : in Forests;
@@ -127,15 +126,15 @@ procedure December_03 is
         --  a Contains test for out of bounds Coordinates.
          Test.X <= Forest.X and then Test.Y <= Forest.Y);
 
-      function Is_Square (T : in Trees.Cursor;
+      function Is_Square (T : in Coordinates;
                           Side : in Ordinates;
                           Rotation : in Natural) return Boolean is
 
          function To_Coordinate (Test : Test_Coordinates) return Coordinates is
            ((Ordinates (Test.X), Ordinates (Test.Y)));
 
-         X : constant Ordinates := Element (T).X;
-         Y : constant Ordinates := Element (T).Y;
+         X : constant Ordinates := T.X;
+         Y : constant Ordinates := T.Y;
          Corner_A, Corner_B, Corner_C : Test_Coordinates;
 
       begin -- Is_Square
@@ -169,8 +168,8 @@ procedure December_03 is
 
    begin -- Find_Rotated_Squares
       Clear (Square_Store);
-      for T in Iterate (Forest.Tree) loop
-         Side_Limit := Manhattan ((Forest.X, Forest.Y), Element (T));
+      for T of Forest.Tree loop
+         Side_Limit := Manhattan ((Forest.X, Forest.Y), T);
          --  Side_Limit has been set to ensure full coverage and the Is_Valid
          --  test will quickly eliminate out of bounds corners.
          for Side in Ordinates range 1 .. Side_Limit loop
@@ -182,7 +181,7 @@ procedure December_03 is
                end if; -- Is_Square (T, Side)
             end loop; -- Rotation in Natural range 0 .. Side - 1
          end loop; -- Side in Ordinates range 1 .. Side_Limit
-      end loop; -- T in Iterate (Forest.Tree)
+      end loop; -- T of Forest.Tree
    end Find_Rotated_Squares;
 
    Forest : Forests;

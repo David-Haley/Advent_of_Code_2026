@@ -84,13 +84,13 @@ procedure December_01 is
 
 begin -- December_01
    Read_Input (ID_List);
-      for I in Iterate (ID_List) loop
-         if Contains (Histogram, Element (I)) then
-            Histogram (Element (I)) := Histogram (Element (I)) + 1;
+      for ID of ID_List loop
+         if Contains (Histogram, ID) then
+            Histogram (ID) := @ + 1;
          else
-            Insert (Histogram, Element (I), 1);
-         end if; -- Contains (Histogram, Element (I))
-      end loop; -- I in Iterate (ID_List)
+            Insert (Histogram, ID, 1);
+         end if; -- Contains (Histogram, ID)
+      end loop; -- ID of ID_List
       for H in Iterate (Histogram) loop
          Append (Frequency_List, (Key (H), Element (H)));
       end loop; -- H in Iterate (Histogram)
