@@ -6,8 +6,9 @@ with Ada.Strings.Fixed; use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Strings.Maps; use Ada.Strings.Maps;
 with Ada.Strings.Maps.Constants; use Ada.Strings.Maps.Constants;
-with Ada.Containers.Indefinite_Doubly_Linked_Lists;
+with Ada.Containers.Indefinite_Vectors;
 with Ada.Containers.Ordered_Sets;
+with Ada.Containers.Indefinite_Ordered_Sets;
 with DJH.Execution_Time; use DJH.Execution_Time;
 
 procedure December_05 is
@@ -27,15 +28,18 @@ procedure December_05 is
    end record; -- Buttons
 
    package Button_Lists is new
-     Ada.Containers.Indefinite_Doubly_Linked_Lists (Buttons);
+     Ada.Containers.Indefinite_Vectors (Positive, Buttons);
    use Button_Lists;
 
    package Number_Sets is new Ada.Containers.Ordered_Sets (Natural);
    use Number_Sets;
 
+   package Caches is new Ada.Containers.Indefinite_Ordered_Sets (String);
+   use Caches;
+
    package Natural_IO is new Ada.Text_IO.Integer_IO (Natural);
 
-   procedure Read_Input (Button_List : out Button_Lists.List) is
+   procedure Read_Input (Button_List : out Button_Lists.Vector) is
 
       Input_File : File_Type;
       Text : Unbounded_String;
@@ -172,7 +176,7 @@ procedure December_05 is
       end case; -- Button.Button_Func
    end Press;
 
-   procedure Build (Button_List : in Button_Lists.List;
+   procedure Build (Button_List : in Button_Lists.Vector;
                     Number_Set : out Number_Sets.Set) is
 
    begin -- Build
@@ -198,9 +202,36 @@ procedure December_05 is
       end loop; -- I of Button_List
    end Build;
 
-   Button_List : Button_Lists.List;
+   procedure Build (Button_List : in Button_Lists.Vector;
+                    State_In : in String;
+                    Number_Set : in out Number_Sets.Set;
+                    Cache : in out Caches.Set) is
+
+      function Make_Key (B : Button_Lists.Cursor;
+                         State_In : in String) return String is
+         (To_Index (B)'Img & ":" & State_In);
+
+   begin -- Build
+      if State_In'Length <= 4 then
+         Include (Number_Set, Natural'Value (State_In));
+         for B in Iterate (Button_List) loop
+            declare -- Press
+               Key : constant String := Make_Key (B, State_In);
+               State_Out : constant String := Press (Element (B), State_In);
+            begin -- Press
+               if not Contains (Cache, Key) then
+                  Insert (Cache, Key);
+                  Build (Button_List, State_Out, Number_Set, Cache);
+               end if; -- not Contains (Cache, Key)
+            end; -- Press
+         end loop; -- B of Button_List
+      end if; -- State_In'Length <= 4
+   end Build;
+
+   Button_List : Button_Lists.Vector;
    Number_Set : Number_Sets.Set;
    Sum : Natural := 0;
+   Cache : Caches.Set := Caches.Empty_Set;
 
 begin -- December_05
    Read_Input (Button_List);
@@ -210,6 +241,12 @@ begin -- December_05
    end loop; -- N of Number_Set
    Put_Line ("Part One :" & Sum'Img);
    Put_CPU_Time;
-   Put_Line ("Part Two :");
+   Sum := 0;
+   Clear (Number_Set);
+   Build (Button_List, "0", Number_Set, Cache);
+   for N of Number_Set loop
+      Sum := @ + N;
+   end loop; -- N of Number_Set
+   Put_Line ("Part Two :" & Sum'Img);
    Put_CPU_Time;
 end December_05;
