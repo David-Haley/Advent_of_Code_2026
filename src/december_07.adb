@@ -7,6 +7,11 @@ with Ada.Containers; use Ada.Containers;
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Indefinite_Doubly_Linked_Lists;
+with Ada.Unchecked_Deallocation;
+with Ada.Numerics.Big_Numbers.Big_Integers;
+use Ada.Numerics.Big_Numbers.Big_Integers;
+with Ada.Numerics.Big_Numbers.Big_Reals;
+use Ada.Numerics.Big_Numbers.Big_Reals;
 with DJH.Execution_Time; use DJH.Execution_Time;
 
 procedure December_07 is
@@ -188,10 +193,289 @@ procedure December_07 is
    function Extend (Mid, Known : Coordinates) return Coordinates is
       (Mid + Mid - Known);
 
+   procedure Solve_Jointly (Location_Store : in out Location_Stores.Map;
+                            Unknown : in out Location_Lists.Set) is
+
+      --  Solves all the relative and between instructions that still involve
+      --  an unknown location as one linear system, by Gauss-Jordan
+      --  elimination. Each instruction gives one equation:
+      --     Relative : P (L) - P (Location) = Difference
+      --     Between  : 2 P (L) - P (Location_1) - P (Location_2) = 0
+      --  The X and Y ordinates share the coefficients and have separate
+      --  right-hand sides. Known locations are moved to the right-hand side.
+      --  A location is resolved when its pivot row has no other nonzero
+      --  coefficient. Arithmetic is exact, using rational Big_Reals.
+
+      package Variable_Maps is new
+        Ada.Containers.Ordered_Maps (Locations, Positive);
+      use Variable_Maps;
+
+      type Matrices is array (Positive range <>, Positive range <>)
+        of Big_Real;
+      type Matrix_Pointers is access Matrices;
+      procedure Free is new
+        Ada.Unchecked_Deallocation (Matrices, Matrix_Pointers);
+
+      Zero : constant Big_Real := To_Real (0);
+
+      function Round (Value : Big_Real) return Ordinates is
+         --  Nearest whole number, halves rounded up.
+
+         Twice : constant Big_Integer :=
+           2 * Numerator (Value) + Denominator (Value);
+         Divisor : constant Big_Integer := 2 * Denominator (Value);
+         Result : Big_Integer := Twice / Divisor; -- truncates towards zero
+
+      begin -- Round
+         if Twice < 0 and then Twice rem Divisor /= 0 then
+            Result := Result - 1;
+         end if; -- Twice < 0 and then Twice rem Divisor /= 0
+         return To_Integer (Result);
+      end Round;
+
+      function Image (Value : Big_Integer) return String is
+        (Ada.Strings.Fixed.Trim (To_String (Value), Ada.Strings.Left));
+
+      function Image (Value : Big_Real) return String is
+        (if Denominator (Value) = 1 then
+            Image (Numerator (Value))
+         else
+            Image (Numerator (Value)) & "/" & Image (Denominator (Value)));
+
+      function Involves_Unknown (Name : Locations;
+                                 Instruction : Instructions) return Boolean
+      is
+        (case Instruction.Instruction_Type is
+            when Absolute => False,
+            when Relative =>
+               Contains (Unknown, Name) or else
+               Contains (Unknown, Instruction.Location),
+            when Between =>
+               Contains (Unknown, Name) or else
+               Contains (Unknown, Instruction.Location_1) or else
+               Contains (Unknown, Instruction.Location_2));
+
+      Variable_Map : Variable_Maps.Map;
+      Variables : Natural := 0;
+      Equations : Natural := 0;
+
+   begin -- Solve_Jointly
+      for Name of Unknown loop
+         Variables := Variables + 1;
+         Insert (Variable_Map, Name, Variables);
+      end loop; -- Name of Unknown
+      for L in Iterate (Location_Store) loop
+         for I of Element (L).Instruction_List loop
+            if Involves_Unknown (Key (L), I) then
+               Equations := Equations + 1;
+            end if; -- Involves_Unknown (Key (L), I)
+         end loop; -- I of Element (L).Instruction_List
+      end loop; -- L in Iterate (Location_Store)
+      if Variables = 0 or else Equations = 0 then
+         return;
+      end if; -- Variables = 0 or Equations = 0
+      declare
+         Rhs_X : constant Positive := Variables + 1;
+         Rhs_Y : constant Positive := Variables + 2;
+         A : Matrix_Pointers :=
+           new Matrices'[1 .. Equations => [1 .. Rhs_Y => Zero]];
+         Pivot_Row : array (1 .. Variables) of Natural := [others => 0];
+         Row : Positive := 1;
+
+         procedure Add_Term (Row : Positive;
+                             Name : Locations;
+                             Weight : Integer) is
+            --  Adds Weight * P (Name) to the left-hand side of Row, or moves
+            --  it to the right-hand side if the position of Name is known.
+
+         begin -- Add_Term
+            if Contains (Variable_Map, Name) then
+               A (Row, Variable_Map (Name)) :=
+                 A (Row, Variable_Map (Name)) + To_Real (Weight);
+            else
+               A (Row, Rhs_X) := A (Row, Rhs_X) -
+                 To_Real (Weight * Location_Store (Name).Position.X);
+               A (Row, Rhs_Y) := A (Row, Rhs_Y) -
+                 To_Real (Weight * Location_Store (Name).Position.Y);
+            end if; -- Contains (Variable_Map, Name)
+         end Add_Term;
+
+      begin
+         --  Build the equations
+         for L in Iterate (Location_Store) loop
+            for I of Element (L).Instruction_List loop
+               if Involves_Unknown (Key (L), I) then
+                  case I.Instruction_Type is
+                     when Absolute =>
+                        null;
+                     when Relative =>
+                        Add_Term (Row, Key (L), 1);
+                        Add_Term (Row, I.Location, -1);
+                        A (Row, Rhs_X) :=
+                          A (Row, Rhs_X) + To_Real (I.Difference.X);
+                        A (Row, Rhs_Y) :=
+                          A (Row, Rhs_Y) + To_Real (I.Difference.Y);
+                     when Between =>
+                        Add_Term (Row, Key (L), 2);
+                        Add_Term (Row, I.Location_1, -1);
+                        Add_Term (Row, I.Location_2, -1);
+                  end case; -- I.Instruction_Type
+                  Row := Row + 1;
+               end if; -- Involves_Unknown (Key (L), I)
+            end loop; -- I of Element (L).Instruction_List
+         end loop; -- L in Iterate (Location_Store)
+         --  Gauss-Jordan elimination. Arithmetic is exact so any nonzero
+         --  pivot will do; zero entries are skipped to save work.
+         Row := 1;
+         for Col in 1 .. Variables loop
+            exit when Row > Equations;
+            declare
+               Best : Natural := 0;
+               Pivot, Factor, Temporary : Big_Real;
+            begin
+               for R in Row .. Equations loop
+                  if A (R, Col) /= Zero then
+                     Best := R;
+                     exit;
+                  end if; -- A (R, Col) /= Zero
+               end loop; -- R in Row .. Equations
+               if Best > 0 then
+                  if Best /= Row then
+                     for C in 1 .. Rhs_Y loop
+                        Temporary := A (Row, C);
+                        A (Row, C) := A (Best, C);
+                        A (Best, C) := Temporary;
+                     end loop; -- C in 1 .. Rhs_Y
+                  end if; -- Best /= Row
+                  Pivot := A (Row, Col);
+                  for C in Col .. Rhs_Y loop
+                     if A (Row, C) /= Zero then
+                        A (Row, C) := A (Row, C) / Pivot;
+                     end if; -- A (Row, C) /= Zero
+                  end loop; -- C in Col .. Rhs_Y
+                  for R in 1 .. Equations loop
+                     if R /= Row and then A (R, Col) /= Zero then
+                        Factor := A (R, Col);
+                        for C in Col .. Rhs_Y loop
+                           if A (Row, C) /= Zero then
+                              A (R, C) := A (R, C) - Factor * A (Row, C);
+                           end if; -- A (Row, C) /= Zero
+                        end loop; -- C in Col .. Rhs_Y
+                     end if; -- R /= Row and then A (R, Col) /= Zero
+                  end loop; -- R in 1 .. Equations
+                  Pivot_Row (Col) := Row;
+                  Row := Row + 1;
+               end if; -- Best > 0
+            end;
+         end loop; -- Col in 1 .. Variables
+         --  Read the resolved locations
+         for V in Iterate (Variable_Map) loop
+            declare
+               Col : constant Positive := Element (V);
+               R : constant Natural := Pivot_Row (Col);
+            begin
+               if R > 0 and then
+                 (for all C in 1 .. Variables =>
+                    C = Col or else A (R, C) = Zero)
+               then
+                  declare
+                     X : constant Big_Real := A (R, Rhs_X);
+                     Y : constant Big_Real := A (R, Rhs_Y);
+                  begin
+                     if Denominator (X) /= 1 or else Denominator (Y) /= 1
+                     then
+                        Put_Line ("Warning: " & To_String (Key (V)) &
+                                    " solved to a fractional position (" &
+                                    Image (X) & ", " & Image (Y) & ")");
+                     end if; -- Denominator (X) /= 1 or else ...
+                     Location_Store (Key (V)).Position :=
+                       (Round (X), Round (Y));
+                     Location_Store (Key (V)).Valid_Position := True;
+                     Exclude (Unknown, Key (V));
+                  end;
+               end if; -- R > 0 and then ...
+            end;
+         end loop; -- V in Iterate (Variable_Map)
+         Free (A);
+      end;
+   end Solve_Jointly;
+
    procedure Update (Location_Store : in out Location_Stores.Map) is
 
       Unknown : Location_Lists.Set := Location_Lists.Empty_Set;
-      Previous : Count_Type;
+
+      procedure Propagate is
+         --  Resolves locations one instruction at a time until no further
+         --  progress is made.
+
+         Previous : Count_Type;
+
+      begin -- Propagate
+         loop -- until empty Unknown
+            Previous := Length (Unknown);
+            for L in Iterate (Location_Store) loop
+               for I of Element (L).Instruction_List loop
+                  case I.Instruction_Type is
+                     when Absolute =>
+                        null;
+                     when Relative =>
+                        if not Element (L).Valid_Position and then
+                          Location_Store (I.Location).Valid_Position
+                        then
+                           Location_Store (L).Position :=
+                             I.Difference +
+                             Location_Store (I.Location).Position;
+                           Location_Store (L).Valid_Position := True;
+                           Exclude (Unknown, Key (L));
+                        elsif Element (L).Valid_Position and then
+                          not Location_Store (I.Location).Valid_Position
+                        then
+                           Location_Store (I.Location).Position :=
+                             Location_Store (L).Position - I.Difference;
+                           Location_Store (I.Location).Valid_Position := True;
+                           Exclude (Unknown, I.Location);
+                        end if; -- not Element (L).Valid_Position and then ...
+                     when Between =>
+                        if not Element (L).Valid_Position and then
+                          Location_Store (I.Location_1).Valid_Position and then
+                          Location_Store (I.Location_2).Valid_Position
+                        then
+                           Location_Store (L).Position :=
+                             Middle (Location_Store (I.Location_1).Position,
+                                     Location_Store (I.Location_2).Position);
+                           Location_Store (L).Valid_Position := True;
+                           Exclude (Unknown, Key (L));
+                        elsif Element (L).Valid_Position and then
+                          not Location_Store (I.Location_1).Valid_Position
+                          and then Location_Store (I.Location_2).Valid_Position
+                        then
+                           Location_Store (I.Location_1).Position :=
+                             Extend (Element (L).Position,
+                                     Location_Store (I.Location_2).Position);
+                           Location_Store (I.Location_1).Valid_Position :=
+                             True;
+                           Exclude (Unknown, I.Location_1);
+                        elsif Element (L).Valid_Position and then
+                          Location_Store (I.Location_1).Valid_Position and then
+                          not Location_Store (I.Location_2).Valid_Position
+                        then
+                           Location_Store (I.Location_2).Position :=
+                             Extend (Element (L).Position,
+                                     Location_Store (I.Location_1).Position);
+                           Location_Store (I.Location_2).Valid_Position :=
+                             True;
+                           Exclude (Unknown, I.Location_2);
+                        end if; -- not Element (L).Valid_Position and then ...
+                  end case; -- I.Instruction_Type
+               end loop; -- I of Element (L).Instruction_List
+            end loop; -- L in Iterate (Location_Store)
+            exit when Is_Empty (Unknown) or else Previous = Length (Unknown);
+            --  No progress was made in a full scan of instructions. In the
+            --  example "G is +0,-0 from H" as there are no other references to
+            --  G and H it is not possible to resolve the position of either G
+            --  or H.
+         end loop; -- until empty Unknown
+      end Propagate;
 
    begin -- Update
       for L in Iterate (Location_Store) loop
@@ -199,66 +483,12 @@ procedure December_07 is
             Insert (Unknown, Key (L));
          end if; -- not Element (L).Valid_Position
       end loop; -- L in Iterate (Location_Store)
-      loop -- until empty Unknown
-         Previous := Length (Unknown);
-         for L in Iterate (Location_Store) loop
-            for I of Element (L).Instruction_List loop
-               case I.Instruction_Type is
-                  when Absolute =>
-                     null;
-                  when Relative =>
-                     if not Element (L).Valid_Position and then
-                       Location_Store (I.Location).Valid_Position
-                     then
-                        Location_Store (L).Position :=
-                          I.Difference + Location_Store (I.Location).Position;
-                        Location_Store (L).Valid_Position := True;
-                        Exclude (Unknown, Key (L));
-                     elsif Element (L).Valid_Position and then
-                       not Location_Store (I.Location).Valid_Position
-                     then
-                        Location_Store (I.Location).Position :=
-                          Location_Store (L).Position - I.Difference;
-                        Location_Store (I.Location).Valid_Position := True;
-                        Exclude (Unknown, I.Location);
-                     end if; -- not Element (L).Valid_Position and then ...
-                  when Between =>
-                     if not Element (L).Valid_Position and then
-                       Location_Store (I.Location_1).Valid_Position and then
-                       Location_Store (I.Location_2).Valid_Position
-                     then
-                        Location_Store (L).Position :=
-                          Middle (Location_Store (I.Location_1).Position,
-                                  Location_Store (I.Location_2).Position);
-                        Location_Store (L).Valid_Position := True;
-                        Exclude (Unknown, Key (L));
-                     elsif Element (L).Valid_Position and then
-                       not Location_Store (I.Location_1).Valid_Position
-                       and then Location_Store (I.Location_2).Valid_Position
-                     then
-                        Location_Store (I.Location_1).Position :=
-                          Extend (Element (L).Position,
-                                  Location_Store (I.Location_2).Position);
-                        Location_Store (I.Location_1).Valid_Position := True;
-                        Exclude (Unknown, I.Location_1);
-                     elsif Element (L).Valid_Position and then
-                       Location_Store (I.Location_1).Valid_Position and then
-                       not Location_Store (I.Location_2).Valid_Position
-                     then
-                        Location_Store (I.Location_2).Position :=
-                          Extend (Element (L).Position,
-                                  Location_Store (I.Location_1).Position);
-                        Location_Store (I.Location_2).Valid_Position := True;
-                        Exclude (Unknown, I.Location_2);
-                     end if; -- not Element (L).Valid_Position and then ...
-               end case; -- I.Instruction_Type
-            end loop; -- I of Element (L).Instruction_List
-         end loop; -- L in Iterate (Location_Store)
-         exit when Is_Empty (Unknown) or else Previous = Length (Unknown);
-         --  No progress was made in a full scan of instructions. In the
-         --  example "G is +0,-0 from H" as there are no other references to G
-         --  and H it is not possible to resolve the position of either G or H.
-      end loop; -- until empty Unknown
+      Propagate;
+      if not Is_Empty (Unknown) then
+         --  Some locations can only be resolved by combining instructions.
+         Solve_Jointly (Location_Store, Unknown);
+         Propagate;
+      end if; -- not Is_Empty (Unknown)
       Put_Line ("Unresolved Locations : " & Unknown'Img);
    end Update;
 
@@ -271,6 +501,10 @@ begin -- December_07
    Update (Location_Store);
    Put_Line ("Part One :" & Location_Store (Shovel).Position'Img);
    Put_CPU_Time;
-   Put_Line ("Part Two :" & Location_Store (X).Position'Img);
-   Put_CPU_Time;
+   if Contains (Location_Store, X) then
+      Put_Line ("Part Two :" & Location_Store (X).Position'Img);
+      Put_CPU_Time;
+   else
+      Put_Line ("there is no """ & To_String (X) & """ in input");
+   end if; -- Contains (Location_Store, X)
 end December_07;
