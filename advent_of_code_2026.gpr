@@ -7,7 +7,7 @@ project Advent_Of_Code_2026 is
    for Exec_Dir use "bin";
    for Main use ("december_01.adb", "december_02.adb", "december_03.adb",
                  "december_04.adb", "december_05.adb", "december_06.adb",
-                 "december_07.adb", "december_08.adb");
+                 "december_07.adb", "december_08.adb", "december_09.adb");
 
    package Compiler is
       for Default_Switches ("Ada") use Advent_Of_Code_2026_Config.Ada_Compiler_Switches;
