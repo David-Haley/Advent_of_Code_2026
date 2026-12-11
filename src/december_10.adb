@@ -9,6 +9,8 @@ with Ada.Containers.Vectors;
 with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Containers.Synchronized_Queue_Interfaces;
 with Ada.Containers.Unbounded_Synchronized_Queues;
+with Ada.Containers.Hashed_Maps;
+with Interfaces;
 with DJH.Execution_Time; use DJH.Execution_Time;
 
 procedure December_10 is
@@ -34,7 +36,7 @@ procedure December_10 is
 
    pragma Warnings (Off, "*not referenced*");
    type Directions is (Up, Down, Left, Right);
-   pragma Warnings (Off, "*not referenced*");
+   pragma Warnings (On, "*not referenced*");
    subtype Offset_Ordinates is Integer range -1 .. 1;
    type Offset_Coordinates is record
       X, Y : Offset_Ordinates;
@@ -237,127 +239,301 @@ procedure December_10 is
    function Part_Two (Region_List : in out Region_Lists.List)
                       return Large_Positive is
 
-      --  Part two strategy for each region do a BFS search. For a next move to
-      --  be valid at least one robot must move and the next state must not be
-      --  The same as any previous state. The search terminates when all Robots
-      --  are in shelters.
+      --  Part two strategy, for each region do an A* search over the combined
+      --  state of all robots. Every robot executes every instruction,
+      --  including robots already in a shelter. The combined state is packed
+      --  into a single number. The heuristic is the largest distance of any
+      --  robot from its shelter; since one instruction moves each robot at
+      --  most one step it never overestimates. The search terminates when all
+      --  robots are in their shelters at the same time.
 
       procedure Search (This_Region : in out Region_Element) is
 
-         subtype States is Unbounded_String;
+         --  Each robot is modelled independently as a small graph of the
+         --  cells it can reach, with a move table and the distance from each
+         --  cell to its shelter. Robots with identical models move
+         --  identically, so only one copy of each is kept. The combined state
+         --  of all robots is packed into a single mixed radix number, and an
+         --  A* search is used with the heuristic being the largest distance
+         --  of any robot from its shelter. A single instruction moves each
+         --  robot at most one step, so the heuristic is admissible and
+         --  consistent.
 
-         package State_Sets is new Ada.Containers.Ordered_Sets (States);
-         use State_Sets;
+         use type Interfaces.Unsigned_64;
 
-         package State_Lists is new
-           Ada.Containers.Vectors (Robot_Indices, Coordinates);
-         use State_Lists;
+         subtype Codes is Interfaces.Unsigned_64;
+         subtype Cell_Ids is Natural;
 
-         type Q_Elements is record
-            State_List : State_Lists.Vector := State_Lists.Empty_Vector;
-            Distance : Distances := 0;
-         end record; -- Q_Elements
+         type Moves is array (Directions) of Cell_Ids;
 
-         package Q_Int is new
-           Ada.Containers.Synchronized_Queue_Interfaces (Q_Elements);
+         package Move_Tables is new Ada.Containers.Vectors (Cell_Ids, Moves);
+         package Dist_Tables is new
+           Ada.Containers.Vectors (Cell_Ids, Distances);
+         package Cell_Lists is new
+           Ada.Containers.Vectors (Cell_Ids, Coordinates);
+         package Cell_Maps is new
+           Ada.Containers.Ordered_Maps (Coordinates, Cell_Ids);
+         package Id_Lists is new Ada.Containers.Vectors (Natural, Cell_Ids);
 
-         package Queues is new
-           Ada.Containers.Unbounded_Synchronized_Queues (Q_Int);
-         use Queues;
+         type Robot_Models is record
+            Move_Table : Move_Tables.Vector;
+            Dist : Dist_Tables.Vector;
+            Start_Cell : Cell_Ids := 0;
+            Size : Codes := 1;
+            Radix : Codes := 1;
+         end record; -- Robot_Models
 
-         function Solved (Robot_List : in Robot_Lists.Vector;
-                          Shelter_List : in Shelter_Lists.Vector;
-                          Current : in Q_Elements) return Boolean is
+         type Model_Indices is new Positive;
+         package Model_Lists is new
+           Ada.Containers.Vectors (Model_Indices, Robot_Models);
 
-            Result : Boolean := True;
+         package Signature_Sets is new
+           Ada.Containers.Ordered_Sets (Unbounded_String);
 
-         begin -- Splved
-            for R in Robot_Indices range First_Index (Robot_List) ..
-              Last_Index (Robot_List)
+         procedure Build_Model (Robot : in Robots;
+                                Model : out Robot_Models;
+                                Signature : out Unbounded_String) is
+
+            Shelter_P : constant Coordinates :=
+              This_Region.Shelter_List (Robot.Shelter_Index);
+            Cell_Map : Cell_Maps.Map;
+            Cell_List : Cell_Lists.Vector;
+            Head : Cell_Ids := 0;
+            P, Np : Coordinates;
+            Next_Move : Moves;
+            Queue : Id_Lists.Vector;
+            Shelter_Cell, Cell : Cell_Ids;
+
+         begin -- Build_Model
+            --  Number the reachable cells in BFS order from the start
+            Cell_Maps.Insert (Cell_Map, Robot.Start, 0);
+            Cell_Lists.Append (Cell_List, Robot.Start);
+            while Head <= Cell_Lists.Last_Index (Cell_List) loop
+               P := Cell_List (Head);
+               for D in Directions loop
+                  Np := P + Offset (D);
+                  if Contains (This_Region.Mine_Map, Np) and then
+                    This_Region.Mine_Map (Np) /= Crystal and then
+                    not Cell_Maps.Contains (Cell_Map, Np)
+                  then
+                     Cell_Maps.Insert (Cell_Map, Np,
+                                       Cell_Lists.Last_Index (Cell_List) + 1);
+                     Cell_Lists.Append (Cell_List, Np);
+                  end if; -- Contains (This_Region.Mine_Map, Np) and then ...
+               end loop; -- D in Directions
+               Head := @ + 1;
+            end loop; -- Head <= Cell_Lists.Last_Index (Cell_List)
+            if not Cell_Maps.Contains (Cell_Map, Shelter_P) then
+               raise Data_Error with "Shelter not reachable from robot at" &
+                 Robot.Start'Img;
+            end if; -- not Cell_Maps.Contains (Cell_Map, Shelter_P)
+            Model := (others => <>);
+            Model.Size := Codes (Cell_Lists.Length (Cell_List));
+            Signature := Null_Unbounded_String;
+            --  Move table and signature
+            for Id in Cell_Ids range 0 .. Cell_Lists.Last_Index (Cell_List)
             loop
-               Result := @ and then Current.State_List (R) =
-                 Shelter_List (Robot_List (R).Shelter_Index);
-            end loop; -- R in Robot_Indices range First_Index (Robot_List) ...
-            return Result;
-         end Solved;
+               P := Cell_List (Id);
+               for D in Directions loop
+                  Np := P + Offset (D);
+                  if Cell_Maps.Contains (Cell_Map, Np) then
+                     Next_Move (D) := Cell_Map (Np);
+                  else
+                     Next_Move (D) := Id;
+                  end if; -- Cell_Maps.Contains (Cell_Map, Np)
+               end loop; -- D in Directions
+               Move_Tables.Append (Model.Move_Table, Next_Move);
+               Dist_Tables.Append (Model.Dist, Distances'Last);
+               Signature := @ & Integer'Image (P.X - Robot.Start.X) &
+                 Integer'Image (P.Y - Robot.Start.Y) & ';';
+            end loop; -- Id in Cell_Ids range 0 .. Cell_Lists.Last_Index ...
+            Signature := @ & 'S' &
+              Integer'Image (Shelter_P.X - Robot.Start.X) &
+              Integer'Image (Shelter_P.Y - Robot.Start.Y);
+            --  Distance of every cell from the shelter
+            Shelter_Cell := Cell_Map (Shelter_P);
+            Model.Dist (Shelter_Cell) := 0;
+            Id_Lists.Append (Queue, Shelter_Cell);
+            Head := 0;
+            while Head <= Id_Lists.Last_Index (Queue) loop
+               Cell := Queue (Head);
+               for D in Directions loop
+                  if Model.Dist (Model.Move_Table (Cell) (D)) = Distances'Last
+                  then
+                     Model.Dist (Model.Move_Table (Cell) (D)) :=
+                       Model.Dist (Cell) + 1;
+                     Id_Lists.Append (Queue, Model.Move_Table (Cell) (D));
+                  end if; -- Model.Dist (Model.Move_Table (Cell) (D)) = ...
+               end loop; -- D in Directions
+               Head := @ + 1;
+            end loop; -- Head <= Id_Lists.Last_Index (Queue)
+         end Build_Model;
 
-         function State (Q_Element : Q_Elements) return States is
-
-            Result : States := Null_Unbounded_String;
-
-         begin -- State
-            for R in Robot_Indices range First_Index (Q_Element.State_List) ..
-              Last_Index (Q_Element.State_List)
-            loop
-               Result := @ & Q_Element.State_List (R).X'Img &
-                 Q_Element.State_List (R).Y'Img;
-            end loop; -- R in Robot_Indices range First_Index (Q_Element ...
-            return Result;
-         end State;
-
-         function Move (Mine_Map : in Mine_Maps.Map;
-                        Current : in Q_Elements;
-                        Direction : in Directions) return Q_Elements is
-
-            --  All robots move if possible, only need to check for crystal.
-
-            Next : Q_Elements;
-
-         begin -- Move
-            Next.Distance := Current.Distance + 1;
-            Next.State_List := Copy (Current.State_List);
-            for R in Robot_Indices range First_Index (Current.State_List) ..
-              Last_Index (Current.State_List)
-            loop
-               if Mine_Map (Current.State_List (R) + Offset (Direction)) /=
-                 Crystal
-               then
-                  Next.State_List (R) :=
-                    Current.State_List (R) + Offset (Direction);
-               end if; -- Mine_Map (Current.State_List (R) + Offset ...
-            end loop; -- R in Robot_Indices range First_Index (Current ...
-            return Next;
-         end Move;
-
-         Search_Q : Queues.Queue;
-         Current, Next : Q_Elements;
-         State_Set : State_Sets.Set := State_Sets.Empty_Set;
-         Finished : Boolean := False;
+         Model_List : Model_Lists.Vector;
+         Signature_Set : Signature_Sets.Set;
+         Model : Robot_Models;
+         Signature : Unbounded_String;
+         Radix : Codes := 1;
+         Total : Natural := 0;
 
       begin -- Search
-         Current.Distance := 0;
-         for R of This_Region.Robot_List loop
-            Append (Current.State_List, R.Start);
-         end loop; -- R of This_Region.Robot_List
-         Search_Q.Enqueue (Current);
-         Include (State_Set, State (Current));
-         while Current_Use (Search_Q) > 0 and then not Finished loop
-            Search_Q.Dequeue (Current);
-            Finished := Solved (This_Region.Robot_List,
-                                This_Region.Shelter_List, Current);
-            if not Finished then
-               for D in Directions loop
-                  Next := Move (This_Region.Mine_Map, Current, D);
-                  if not Contains (State_Set, State (Next)) then
-                     -- Put_Line (D'Img & Next'Img);
-                     Include (State_Set, State (Next));
-                     Search_Q.Enqueue (Next);
-                  end if; -- not Contains (State_Set, State (Next))
-               end loop; -- D in Directions
-            end if; -- not Finished
-         end loop; -- Current_Use (Search_Q) > 0 and then
-         if Finished then
-            This_Region.Instructions := Current.Distance;
-         else
-            raise Data_Error with "No Solution for this region";
-         end if; -- Finished
+         for Robot of This_Region.Robot_List loop
+            Build_Model (Robot, Model, Signature);
+            if not Signature_Sets.Contains (Signature_Set, Signature) then
+               Signature_Sets.Insert (Signature_Set, Signature);
+               if Model.Size > Codes'Last / Radix then
+                  raise Data_Error with "State space too large to encode";
+               end if; -- Model.Size > Codes'Last / Radix
+               Model.Radix := Radix;
+               Radix := @ * Model.Size;
+               Total := @ + Natural (Model.Size);
+               Model_Lists.Append (Model_List, Model);
+            end if; -- not Signature_Sets.Contains (Signature_Set, Signature)
+         end loop; -- Robot of This_Region.Robot_List
+
+         declare -- A* search over flattened tables
+
+            N : constant Model_Indices := Model_Lists.Last_Index (Model_List);
+
+            subtype Global_Ids is Natural range 0 .. Total - 1;
+            type Robot_Values is array (Model_Indices range 1 .. N) of Codes;
+            type Cell_Arrays is array (Model_Indices range 1 .. N) of
+              Global_Ids;
+
+            Move : array (Global_Ids, Directions) of Global_Ids;
+            Dist : array (Global_Ids) of Distances;
+            Base, Size, Place : Robot_Values;
+
+            function Hash (Code : Codes) return Hash_Type is
+              (Hash_Type'Mod (Interfaces.Shift_Right
+               (Code * 16#9E37_79B9_7F4A_7C15#, 32)));
+
+            package Best_G_Maps is new
+              Ada.Containers.Hashed_Maps (Codes, Distances, Hash, "=");
+
+            package Code_Lists is new Ada.Containers.Vectors (Positive, Codes);
+
+            package Bucket_Lists is new
+              Ada.Containers.Vectors (Distances, Code_Lists.Vector,
+                                      Code_Lists."=");
+
+            procedure Decode (Code : in Codes; Cells : out Cell_Arrays) is
+
+               C : Codes := Code;
+
+            begin -- Decode
+               for I in Cells'Range loop
+                  Cells (I) := Global_Ids (Base (I) + C mod Size (I));
+                  C := C / Size (I);
+               end loop; -- I in Cells'Range
+            end Decode;
+
+            function Encode (Cells : in Cell_Arrays) return Codes is
+
+               Result : Codes := 0;
+
+            begin -- Encode
+               for I in Cells'Range loop
+                  Result := @ + (Codes (Cells (I)) - Base (I)) * Place (I);
+               end loop; -- I in Cells'Range
+               return Result;
+            end Encode;
+
+            function Heuristic (Cells : in Cell_Arrays) return Distances is
+
+               Result : Distances := 0;
+
+            begin -- Heuristic
+               for I in Cells'Range loop
+                  Result := Distances'Max (@, Dist (Cells (I)));
+               end loop; -- I in Cells'Range
+               return Result;
+            end Heuristic;
+
+            Bucket_List : Bucket_Lists.Vector;
+            Best_G : Best_G_Maps.Map;
+
+            procedure Push (F : in Distances; Code : in Codes) is
+
+            begin -- Push
+               while Bucket_Lists.Is_Empty (Bucket_List) or else
+                 Bucket_Lists.Last_Index (Bucket_List) < F
+               loop
+                  Bucket_Lists.Append (Bucket_List, Code_Lists.Empty_Vector);
+               end loop; -- Bucket_Lists.Is_Empty (Bucket_List) or else ...
+               Code_Lists.Append (Bucket_List (F), Code);
+            end Push;
+
+            Cells, Next_Cells : Cell_Arrays;
+            Code, Next_Code : Codes;
+            F, G, H : Distances;
+            Pos : Best_G_Maps.Cursor;
+            Found : Boolean := False;
+            B : Natural := 0;
+            I : Model_Indices := 1;
+
+         begin -- A* search
+            for M of Model_List loop
+               Base (I) := Codes (B);
+               Size (I) := M.Size;
+               Place (I) := M.Radix;
+               for L in Cell_Ids range 0 .. Natural (M.Size) - 1 loop
+                  for D in Directions loop
+                     Move (B + L, D) := B + M.Move_Table (L) (D);
+                  end loop; -- D in Directions
+                  Dist (B + L) := M.Dist (L);
+               end loop; -- L in Cell_Ids range 0 .. Natural (M.Size) - 1
+               Cells (I) := B + M.Start_Cell;
+               B := @ + Natural (M.Size);
+               I := I + 1;
+            end loop; -- M of Model_List
+            Code := Encode (Cells);
+            F := Heuristic (Cells);
+            Best_G_Maps.Insert (Best_G, Code, 0);
+            Push (F, Code);
+            while not Found and then F <= Bucket_Lists.Last_Index (Bucket_List)
+            loop
+               if Code_Lists.Is_Empty (Bucket_List (F)) then
+                  F := @ + 1;
+               else
+                  Code := Code_Lists.Last_Element (Bucket_List (F));
+                  Code_Lists.Delete_Last (Bucket_List (F));
+                  G := Best_G (Code);
+                  Decode (Code, Cells);
+                  H := Heuristic (Cells);
+                  if G + H = F then -- not a stale entry
+                     if H = 0 then
+                        Found := True;
+                        This_Region.Instructions := G;
+                     else
+                        for D in Directions loop
+                           for R in Cells'Range loop
+                              Next_Cells (R) := Move (Cells (R), D);
+                           end loop; -- R in Cells'Range
+                           Next_Code := Encode (Next_Cells);
+                           Pos := Best_G_Maps.Find (Best_G, Next_Code);
+                           if not Best_G_Maps.Has_Element (Pos) then
+                              Best_G_Maps.Insert (Best_G, Next_Code, G + 1);
+                              Push (G + 1 + Heuristic (Next_Cells), Next_Code);
+                           elsif G + 1 < Best_G_Maps.Element (Pos) then
+                              Best_G_Maps.Replace_Element (Best_G, Pos, G + 1);
+                              Push (G + 1 + Heuristic (Next_Cells), Next_Code);
+                           end if; -- not Best_G_Maps.Has_Element (Pos)
+                        end loop; -- D in Directions
+                     end if; -- H = 0
+                  end if; -- G + H = F
+               end if; -- Code_Lists.Is_Empty (Bucket_List (F))
+            end loop; -- not Found and then F <= Bucket_Lists.Last_Index ...
+            if not Found then
+               raise Data_Error with "No Solution for this region";
+            end if; -- not Found
+         end; -- A* search
       end Search;
 
       Instruction_Count : Large_Positive := 1;
 
    begin -- Part_Two
       for Region of Region_List loop
-         Put_Line ("New region");
          Search (Region);
          Instruction_Count := @ * Large_Positive (Region.Instructions);
       end loop; -- R of Region_List
