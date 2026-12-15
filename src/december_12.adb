@@ -22,15 +22,15 @@ procedure December_12 is
    function "<" (Left, Right : Coordinates) return Boolean is
       (Left.X < Right.X or else (Left.X = Right.X and then Left.Y < Right.Y));
 
-   pragma Warnings (Off, "*not referenced*");
-   type Directions is (Up, Down, Left, Right);
-   pragma Warnings (On, "*not referenced*");
+   type Directions is (Left, Up, Down, Right);
    subtype Offset_Ordinates is Integer range -1 .. 1;
    type Offset_Coordinates is record
       X, Y : Offset_Ordinates;
    end record; -- Offset_Coordinates
    Offset : constant array (Directions) of Offset_Coordinates :=
-     [(0, -1), (0, 1), (-1, 0), (1, 0)];
+     [Up => (0, -1), Down => (0, 1), Left => (-1, 0), Right => (1, 0)];
+
+   subtype Room_Directions is Directions range Up .. Right;
 
    function "+" (Left : Coordinates;
                  Right : Offset_Coordinates) return Coordinates is
@@ -44,37 +44,30 @@ procedure December_12 is
    --  The set of all path elements in the mundane room.
    use M_Room_Maps;
 
+   subtype Distances is Long_Long_Integer range 0 .. Long_Long_Integer'Last;
+
+   type Path_Keys is record
+      Enter_Dir, Exit_Dir : Room_Directions;
+   end record; -- Path Keys
+
+   function "<" (Left, Right : Path_Keys) return Boolean is
+      (Left.Enter_Dir < Right.Enter_Dir or else
+       (Left.Enter_Dir = Right.Enter_Dir and then
+        Left.Exit_Dir < Right.Exit_Dir));
+
+   package Path_Stores is new
+     Ada.Containers.Ordered_Maps (Path_Keys, Distances);
+   use Path_Stores;
+
    type Base_Rooms is record
       Recursive : R_Room_Maps.Map := R_Room_Maps.Empty_Map;
       Mundane : M_Room_Maps.Set := M_Room_Maps.Empty_Set;
+      Path_Store : Path_Stores.Map := Path_Stores.Empty_Map;
    end record; -- Base_Rooms
 
-   --  This stores the top level expansion
    package Room_Stores is new
      Ada.Containers.Ordered_Maps (Room_Ids, Base_Rooms);
    use Room_Stores;
-
-   subtype Distances is Long_Long_Integer range 0 .. Long_Long_Integer'Last;
-
-   type Path_Elements is record
-      Exit_Y : Ordinates; -- Y ordinate of exit on right side of room
-      Length : Distances := 0; -- count of path elements to cross room
-   end record; -- Path_Elements
-
-   --  The key is the Y ordinate of the entry point on the left
-   package Path_Stores is new
-     Ada.Containers.Ordered_Maps (Ordinates, Path_Elements);
-   use Path_Stores;
-
-   type Expanded_Rooms is record
-      Recursive : R_Room_Maps.Map := R_Room_Maps.Empty_Map;
-      Mundane : M_Room_Maps.Set := M_Room_Maps.Empty_Set;
-      Path_Store : Path_Stores.Map := Path_Stores.Empty_Map;
-   end record; -- Expanded_Rooms
-
-   package Expanded_Stores is new
-     Ada.Containers.Ordered_Maps (Room_Ids, Expanded_Rooms);
-   use Expanded_Stores;
 
    procedure Read_Input (Room_Store : out Room_Stores.Map;
                          X_Size, Y_Size : out Ordinates) is
@@ -221,52 +214,17 @@ procedure December_12 is
       end loop; -- R in Iterate (Room_Store)
    end Read_Input;
 
-   procedure Expand (Room_Store : in Room_Stores.Map;
-                     X_Size, Y_Size : in Ordinates;
-                     Expanded_Store : out Expanded_Stores.Map) is
+   procedure Update (Room_Store : in out Room_Stores.Map;
+                     X_Size, Y_Size : in Ordinates) is
 
-      --  It is intended to only construct on level of expansion. The deeper
-      --  nesting will be managed by actual recursion, using the same expanded
-      --  form at each level.
+      --  This procedure populates the Path_Store of each base room.
+      --  Providing a pre calculated shortest distance from each entry to each
+      --  exit. There are two assumptions that is each room only four openings
+      --  and no backtracking is required. Specifically there are no right to
+      --  left steps between rooms.
 
-      X_Expanded : constant Ordinates := X_Size ** 2;
-      Y_Expanded : constant Ordinates := Y_Size ** 2;
-
-      procedure Expand_Room (Room_Store : in Room_Stores.Map;
-                             Room_Id : in Room_Ids;
-                             X_Size, Y_Size : in Ordinates;
-                             Expanded : out Expanded_Rooms) is
-
-         Base : Base_Rooms renames Room_Store (Room_Id);
-
-      begin -- Expand_Room
-         Clear (Expanded.Recursive);
-         Clear (Expanded.Mundane);
-         for Yb in Ordinates range 1 .. Y_Size loop
-            for Xb in Ordinates range 1 .. X_Size loop
-               declare -- Room being expanded
-                  Xe, Ye : Ordinates;
-                  Room : Base_Rooms renames
-                    Room_Store (Base.Recursive ((Xb, Yb)));
-               begin -- Room being expanded
-                  for Y in Ordinates range 1 .. Y_Size loop
-                     Ye := (Yb - 1) * Y_Size + Y;
-                     for X in Ordinates range 1 .. X_Size loop
-                        Xe := (Xb - 1) * X_Size + X;
-                        Insert (Expanded.Recursive, (Xe, Ye),
-                                Room.Recursive ((X, Y)));
-                        if Contains (Room.Mundane, (X, Y)) then
-                           Insert (Expanded.Mundane, (Xe, Ye));
-                        end if; -- Contains (Room.Mundane, (X, Y))
-                     end loop; -- X in Ordinates range 1 .. X_Size
-                  end loop; -- Y in Ordinates range 1 .. Y_Size
-               end; -- Room being expanded
-            end loop; -- Xb in Ordinates range 1 .. X_Size
-         end loop; -- Yb in Ordinates range 1 .. Y_Size
-      end Expand_Room;
-
-      procedure Find_Path (Expanded_Room : in out Expanded_Rooms;
-                          Entrance : in Ordinates) is
+      procedure Find_Path (Base_Room : in out Base_Rooms;
+                          Path_Key : Path_Keys) is
 
          type Q_Elements is record
             Position : Coordinates;
@@ -285,55 +243,90 @@ procedure December_12 is
          Current, Next : Q_Elements;
          Np : Coordinates;
          Found : Boolean := False;
-         Path : Path_Elements;
 
       begin -- Find_Path
-         Current.Position := (1, Entrance);
+         --  Find entry point
+         case Path_Key.Enter_Dir is
+            when Down =>
+               Current.Position := (1, 1);
+               while not Contains (Base_Room.Mundane, Current.Position)
+                 and then Current.Position.X < X_Size loop
+                  Current.Position.X := @ + 1;
+               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
+               if not Contains (Base_Room.Mundane, Current.Position) then
+                  raise Data_Error with "Top entrance not found";
+               end if; -- not Contains (Base_Room.Mundane, Current.Position)
+            when Up =>
+               Current.Position := (1, Y_Size);
+               while not Contains (Base_Room.Mundane, Current.Position)
+                 and then Current.Position.X < X_Size loop
+                  Current.Position.X := @ + 1;
+               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
+               if not Contains (Base_Room.Mundane, Current.Position) then
+                  raise Data_Error with "Bottom entrance not found";
+               end if; -- not Contains (Base_Room.Mundane, Current.Position)
+            when Right =>
+               Current.Position := (1, 1);
+               while not Contains (Base_Room.Mundane, Current.Position)
+                 and then Current.Position.Y < Y_Size loop
+                  Current.Position.Y := @ + 1;
+               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
+               if not Contains (Base_Room.Mundane, Current.Position) then
+                  raise Data_Error with "Left entrance not found";
+               end if; -- not Contains (Base_Room.Mundane, Current.Position)
+         end case; -- Path_Key.Enter_Dir
          Include (Visited, Current.Position);
          Search_Q.Enqueue (Current);
          while Search_Q.Current_Use > 0 and then not Found loop
             Search_Q.Dequeue (Current);
-            Found := Current.Position.X = X_Expanded;
+            case Path_Key.Exit_Dir is
+               when Up =>
+                  Found := Current.Position.Y = 1;
+               when Down =>
+                  Found := Current.Position.Y = Y_Size;
+               when Right =>
+                  Found := Current.Position.X = X_Size;
+            end case; -- Path_Key.Exit_Dir
             if Found then
-               Path.Exit_Y := Current.Position.Y;
-               Path.Length := Current.Distance;
-               Insert (Expanded_Room.Path_Store, Entrance, Path);
+               Insert (Base_Room.Path_Store, Path_Key, Current.Distance);
             else
                --  Contiue searching
                for Dn in Directions loop
                   Np := Current.Position + Offset (Dn);
-                  if Contains (Expanded_Room.Mundane, Np) and then
+                  if Contains (Base_Room.Mundane, Np) and then
                     not Contains (Visited, Np)
                   then
                      Next.Position := Np;
                      Next.Distance := Current.Distance + 1;
                      Include (Visited, Np);
                      Search_Q.Enqueue (Next);
-                  end if; -- Contains (Expanded_Room.Mundane, Np) and then ...
+                  end if; -- Contains (Base_Room.Mundane, Np) and then ...
                end loop; -- Dn in Directions
             end if; -- Found
          end loop; -- Search_Q.Current_Use > 0 and then not Found
       end Find_Path;
 
-      Empty_Room : Expanded_Rooms; -- Initialisation makes a room empty;
-
-   begin -- Expand
-      Clear (Expanded_Store);
-      for R in Iterate (Room_Store) loop
-         Insert (Expanded_Store, Key (R), Empty_Room);
-         Expand_Room (Room_Store, Key (R), X_Size, Y_Size,
-                      Expanded_Store (Key (R)));
-         for Y in Ordinates range 1 .. Y_Expanded loop
-            if Contains (Expanded_Store (Key (R)).Mundane, (1, Y)) then
-               Find_Path (Expanded_Store (Key (R)), Y);
-            end if; -- Contains (Expanded_Store (Key (R)).Mundane, (1, Y))
-         end loop; -- Y in Ordinates range 1 .. Y_Expanded
-      end loop; -- R in Iterate (Room_Store)
-   end Expand;
+   begin -- Update
+      for R of Room_Store loop
+         Clear (R.Path_Store);
+         for Enter_Dir in Room_Directions loop
+            for Exit_Dir in Room_Directions loop
+               if not ((Enter_Dir = Up and then Exit_Dir = Down) or else
+                       (Enter_Dir = Down and then Exit_Dir = Up))
+                  --  No direct reversal s of direction
+               then
+                  Find_Path (R, (Enter_Dir, Exit_Dir));
+               end if; -- not (Enter_Dir = Up and then Exit_Dir = Down) ...
+            end loop; -- Exit_Dir in Room_Directions
+         end loop; -- Enter_Dir in Room_Directions
+      end loop; -- R of Room_Store
+   end Update;
 
    procedure Put (Room_Store : in Room_Stores.Map;
                   X_Size, Y_Size : Ordinates) is
-      --  Displays the rooms in the same format as the input file.
+
+      --  Displays the rooms in a similar format as the input file.
+      --  Includes the Path_Store.
 
    begin -- Put
       for R in Iterate (Room_Store) loop
@@ -360,65 +353,26 @@ procedure December_12 is
                end loop; -- X in Ordinates range 1 .. X_Size
                New_Line;
             end loop; -- Y in Ordinates range 1 .. Y_Size
-            Put_Line ("X :" & X_Size'Img & " Y :" & Y_Size'Img);
-         end; -- declare Room
-      end loop; -- R in Iterate (Room_Store)
-   end Put;
-
-   procedure Put (Expanded_Store : Expanded_Stores.Map;
-                  X_Size, Y_Size : Ordinates) is
-      --  Displays the expanded rooms in the a similar format to the input.
-      --  form at each level.
-
-      X_Expanded : constant Ordinates := X_Size ** 2;
-      Y_Expanded : constant Ordinates := Y_Size ** 2;
-
-   begin -- Put
-      for R in Iterate (Expanded_Store) loop
-         declare -- declare Room
-            Room : Expanded_Rooms renames Expanded_Store (R);
-         begin -- declare Room
             New_Line;
-            Put_Line ("Expanded room """ & Key (R) & """:");
-            New_Line;
-            for Y in Ordinates range 1 .. Y_Expanded loop
-               for X in Ordinates range 1 .. X_Expanded loop
-                  Put (Element (Room.Recursive, (X, Y)));
-               end loop; -- X in Ordinates range 1 .. X_expanded
-               New_Line;
-            end loop; -- in Ordinates range 1 .. Y_Expanded
-            New_Line;
-            for Y in Ordinates range 1 .. Y_Expanded loop
-               for X in Ordinates range 1 .. X_Expanded loop
-                  if Contains (Room.Mundane, (X, Y)) then
-                     Put ('.');
-                  else
-                     Put ('#');
-                  end if; -- Contains (Room.Mundane, (X, Y))
-               end loop; -- X in Ordinates range 1 .. X_Expanded
-               New_Line;
-            end loop; -- Y in Ordinates range 1 .. Y_Expanded
-            Put_Line ("X :" & X_Expanded'Img & " Y :" & Y_Expanded'Img);
+            Put_Line ("Path_Store");
             for P in Iterate (Room.Path_Store) loop
-               Put_Line ("Entrance :" & Key (P)'Img &
-                         " Exit :" & Element (P).Exit_Y'Img &
-                         " Length :" & Element (P).Length'Img);
+               Put_Line (Key (P).Enter_Dir'Img & " -> " & Key (P).Exit_Dir'Img
+                         & " :" & Element (P)'Img);
             end loop; -- P in Iterate (Room.Path_Store)
          end; -- declare Room
       end loop; -- R in Iterate (Room_Store)
+      New_Line;
+      Put_Line ("Room Size");
+      Put_Line ("X_Size :" & X_Size'Img & " Y_Size :" & Y_Size'Img);
    end Put;
 
    Room_Store : Room_Stores.Map;
    X_Size, Y_Size : Ordinates;
-   Expanded_Store : Expanded_Stores.Map;
 
 begin -- December_12
    Read_Input (Room_Store, X_Size, Y_Size);
+   Update (Room_Store, X_Size, Y_Size);
    Put (Room_Store, X_Size, Y_Size);
-   Expand (Room_Store, X_Size, Y_Size, Expanded_Store);
-   Put (Expanded_Store, X_Size, Y_Size);
-   Put_Line ("Part One :");
-   Put_CPU_Time;
-   Put_Line ("Part Two :");
+   Put_Line ("Answer :");
    Put_CPU_Time;
 end December_12;
