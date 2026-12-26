@@ -3,6 +3,7 @@ with Ada.Command_Line; use Ada.Command_Line;
 with Ada.Text_IO.Unbounded_IO; use Ada.Text_IO.Unbounded_IO;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Containers; use Ada.Containers;
+with Ada.Containers.Doubly_Linked_Lists;
 with Ada.Containers.Ordered_Maps;
 with Ada.Containers.Ordered_Sets;
 with Ada.Containers.Synchronized_Queue_Interfaces;
@@ -13,6 +14,8 @@ procedure December_12 is
 
    subtype Room_Ids is Character;
    Top_Room : constant Room_Ids := 'T';
+
+   subtype Levels is Positive range 1 .. 8;
 
    subtype Ordinates is Natural; -- Provides a guard band one element wide.
    type Coordinates is record
@@ -30,7 +33,7 @@ procedure December_12 is
    Offset : constant array (Directions) of Offset_Coordinates :=
      [Up => (0, -1), Down => (0, 1), Left => (-1, 0), Right => (1, 0)];
 
-   subtype Room_Directions is Directions range Up .. Right;
+   type Openings is array (Directions) of Coordinates;
 
    function "+" (Left : Coordinates;
                  Right : Offset_Coordinates) return Coordinates is
@@ -40,14 +43,13 @@ procedure December_12 is
      Ada.Containers.Ordered_Maps (Coordinates, Room_Ids);
    use R_Room_Maps;
 
-   package M_Room_Maps is new Ada.Containers.Ordered_Sets (Coordinates);
-   --  The set of all path elements in the mundane room.
-   use M_Room_Maps;
+   package Room_Sets is new Ada.Containers.Ordered_Sets (Coordinates);
+   use Room_Sets;
 
    subtype Distances is Long_Long_Integer range 0 .. Long_Long_Integer'Last;
 
    type Path_Keys is record
-      Enter_Dir, Exit_Dir : Room_Directions;
+      Enter_Dir, Exit_Dir : Directions;
    end record; -- Path Keys
 
    function "<" (Left, Right : Path_Keys) return Boolean is
@@ -55,14 +57,30 @@ procedure December_12 is
        (Left.Enter_Dir = Right.Enter_Dir and then
         Left.Exit_Dir < Right.Exit_Dir));
 
-   package Path_Stores is new
+   type Route_Elements is record
+      Room_Id : Room_Ids;
+      Exit_Dir : Directions;
+      --  Steps to the Left may be required within a room although the overall
+      --  movement is heading Right.
+   end record; -- Route_Elements
+
+   package Routes is new Doubly_Linked_Lists (Route_Elements);
+   use Routes;
+
+   package Route_Stores is new
+     Ada.Containers.Ordered_Maps (Path_Keys, Routes.List);
+   use Route_Stores;
+
+   package Distance_Stores is new
      Ada.Containers.Ordered_Maps (Path_Keys, Distances);
-   use Path_Stores;
+   use Distance_Stores;
 
    type Base_Rooms is record
       Recursive : R_Room_Maps.Map := R_Room_Maps.Empty_Map;
-      Mundane : M_Room_Maps.Set := M_Room_Maps.Empty_Set;
-      Path_Store : Path_Stores.Map := Path_Stores.Empty_Map;
+      Mundane : Room_Sets.Set := Room_Sets.Empty_Set;
+      --  The set of all path elements in the mundane room.
+      Distance_Store : Distance_Stores.Map := Distance_Stores.Empty_Map;
+      Route_Store : Route_Stores.Map := Route_Stores.Empty_Map;
    end record; -- Base_Rooms
 
    package Room_Stores is new
@@ -70,7 +88,8 @@ procedure December_12 is
    use Room_Stores;
 
    procedure Read_Input (Room_Store : out Room_Stores.Map;
-                         X_Size, Y_Size : out Ordinates) is
+                         X_Size, Y_Size : out Ordinates;
+                         Max_Level : out Levels) is
 
       --  Input format, repeated for each room:
       --
@@ -109,10 +128,15 @@ procedure December_12 is
       X_Size := 0;
       Y_Size := 0;
       Room_Store := Room_Stores.Empty_Map;
+      Max_Level := 8; -- Problem definition
       if Argument_Count = 0 then
          Open (Input_File, In_File, "december_12.txt");
       else
          Open (Input_File, In_File, Argument (1));
+         --  Allow processing of worked example with two levels
+         if Argument_Count > 1 then
+            Max_Level := Levels'Value (Argument (2));
+         end if; -- Argument_Count
       end if; -- Argument_Count = 0
       while not End_Of_File (Input_File) loop
          Get_Line (Input_File, Text);
@@ -214,21 +238,66 @@ procedure December_12 is
       end loop; -- R in Iterate (Room_Store)
    end Read_Input;
 
-   procedure Update (Room_Store : in out Room_Stores.Map;
-                     X_Size, Y_Size : in Ordinates) is
+   procedure Put (Room : in Base_Rooms) is
 
-      --  This procedure populates the Path_Store of each base room.
+      --  Displays the room in a similar format as the input file.
+
+      X_Size : constant Ordinates := Last_Key (Room.Recursive).X;
+      Y_Size : constant Ordinates := Last_Key (Room.Recursive).Y;
+
+   begin -- Put
+      for Y in Ordinates range 1 .. Y_Size loop
+         for X in Ordinates range 1 .. X_Size loop
+            Put (Element (Room.Recursive, (X, Y)));
+         end loop; -- X in Ordinates range 1 .. X_Size
+         New_Line;
+      end loop; -- Y in Ordinates range 1 .. Y_Size
+      New_Line;
+      for Y in Ordinates range 1 .. Y_Size loop
+         for X in Ordinates range 1 .. X_Size loop
+            if Contains (Room.Mundane, (X, Y)) then
+               Put ('.');
+            else
+               Put ('#');
+            end if; -- Contains (Room.Mundane, (X, Y))
+         end loop; -- X in Ordinates range 1 .. X_Size
+         New_Line;
+      end loop; -- Y in Ordinates range 1 .. Y_Size
+      New_Line;
+      Put_Line ("Distance_Store");
+      for D in Iterate (Room.Distance_Store) loop
+         Put_Line (Key (D).Enter_Dir'Img  & " -> " & Key (D).Exit_Dir'Img
+                   & " :" & Element (D)'Img);
+      end loop; -- D in Iterate (Room.Distance_Store)
+      New_Line;
+      Put_Line ("Route_Store");
+      for Rr in Iterate (Room.Route_Store) loop
+         Put (Key (Rr).Enter_Dir'Img & " -> " & Key (Rr).Exit_Dir'Img & " :");
+         for Re of Element (Rr) loop
+            Put (Re.Room_Id & ", " & Re.Exit_Dir'Img & ";");
+         end loop; -- Re of Element (Rr)
+         New_Line;
+      end loop; -- Rr in Iterate (Room.Route_Store)
+      New_Line;
+   end Put;
+
+   procedure Update (Room_Store : in out Room_Stores.Map;
+                     X_Size, Y_Size : in Ordinates;
+                     Opening : in Openings) is
+
+      --  This procedure populates the Distance_Store of each base room.
       --  Providing a pre calculated shortest distance from each entry to each
       --  exit. There are two assumptions that is each room only four openings
       --  and no backtracking is required. Specifically there are no right to
       --  left steps between rooms.
 
-      procedure Find_Path (Base_Room : in out Base_Rooms;
-                          Path_Key : Path_Keys) is
+      procedure Find_Path_M (Base_Room : in out Base_Rooms;
+                             Path_Key : in Path_Keys;
+                             Opening : in Openings) is
 
          type Q_Elements is record
             Position : Coordinates;
-            Distance : Distances := 0;
+            Distance : Distances := 1; -- Count the entry point
          end record; -- Q_Elements
 
          package Q_Int is new
@@ -238,59 +307,37 @@ procedure December_12 is
            Ada.Containers.Unbounded_Synchronized_Queues (Q_Int);
          use Queues;
 
-         Visited : M_Room_Maps.Set := M_Room_Maps.Empty_Set;
+         Visited : Room_Sets.Set := Room_Sets.Empty_Set;
          Search_Q : Queues.Queue;
          Current, Next : Q_Elements;
          Np : Coordinates;
          Found : Boolean := False;
 
-      begin -- Find_Path
+      begin -- Find_Path_M
          --  Find entry point
-         case Path_Key.Enter_Dir is
-            when Down =>
-               Current.Position := (1, 1);
-               while not Contains (Base_Room.Mundane, Current.Position)
-                 and then Current.Position.X < X_Size loop
-                  Current.Position.X := @ + 1;
-               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
-               if not Contains (Base_Room.Mundane, Current.Position) then
-                  raise Data_Error with "Top entrance not found";
-               end if; -- not Contains (Base_Room.Mundane, Current.Position)
-            when Up =>
-               Current.Position := (1, Y_Size);
-               while not Contains (Base_Room.Mundane, Current.Position)
-                 and then Current.Position.X < X_Size loop
-                  Current.Position.X := @ + 1;
-               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
-               if not Contains (Base_Room.Mundane, Current.Position) then
-                  raise Data_Error with "Bottom entrance not found";
-               end if; -- not Contains (Base_Room.Mundane, Current.Position)
-            when Right =>
-               Current.Position := (1, 1);
-               while not Contains (Base_Room.Mundane, Current.Position)
-                 and then Current.Position.Y < Y_Size loop
-                  Current.Position.Y := @ + 1;
-               end loop; -- not Contains (Base_Room.Mundane, Current.Position)
-               if not Contains (Base_Room.Mundane, Current.Position) then
-                  raise Data_Error with "Left entrance not found";
-               end if; -- not Contains (Base_Room.Mundane, Current.Position)
-         end case; -- Path_Key.Enter_Dir
+         Current.Position := Opening (Path_Key.Enter_Dir);
+         if not Contains (Base_Room.Mundane, Current.Position) then
+            raise Data_Error with "Entrance M not found " &
+              Path_Key.Enter_Dir 'Img;
+         end if; -- not Contains (Base_Room.Mundane, Current.Position)
          Include (Visited, Current.Position);
          Search_Q.Enqueue (Current);
          while Search_Q.Current_Use > 0 and then not Found loop
             Search_Q.Dequeue (Current);
             case Path_Key.Exit_Dir is
                when Up =>
-                  Found := Current.Position.Y = 1;
+                  Found := Current.Position = Opening (Down);
                when Down =>
-                  Found := Current.Position.Y = Y_Size;
+                  Found := Current.Position = Opening (Up);
+               when Left =>
+                  Found := Current.Position = Opening (Right);
                when Right =>
-                  Found := Current.Position.X = X_Size;
+                  Found := Current.Position = Opening (Left);
             end case; -- Path_Key.Exit_Dir
             if Found then
-               Insert (Base_Room.Path_Store, Path_Key, Current.Distance);
+               Insert (Base_Room.Distance_Store, Path_Key, Current.Distance);
             else
-               --  Contiue searching
+               --  Continue searching
                for Dn in Directions loop
                   Np := Current.Position + Offset (Dn);
                   if Contains (Base_Room.Mundane, Np) and then
@@ -304,75 +351,222 @@ procedure December_12 is
                end loop; -- Dn in Directions
             end if; -- Found
          end loop; -- Search_Q.Current_Use > 0 and then not Found
-      end Find_Path;
+      end Find_Path_M;
+
+      procedure Find_Path_R (Room_Store : in Room_Stores.Map;
+                             Base_Room : in out Base_Rooms;
+                             Path_Key : in Path_Keys;
+                             Opening : in Openings) is
+
+         type Q_Elements is record
+            Position : Coordinates;
+            Route : Routes.List;
+         end record; -- Q_Elements
+
+         package Q_Int is new
+           Ada.Containers.Synchronized_Queue_Interfaces (Q_Elements);
+
+         package Queues is new
+           Ada.Containers.Unbounded_Synchronized_Queues (Q_Int);
+         use Queues;
+
+         function Exists_M (Room_Store : in Room_Stores.Map;
+                            Base_Room : in Base_Rooms;
+                            Position : in Coordinates;
+                            Di, Dn : in Directions) return Boolean is
+
+            --  A Mundane path must exist for a room to form part of a
+            --  Recursive path;
+
+            Distance_Store : constant Distance_Stores.Map :=
+              Room_Store (Base_Room.Recursive (Position)). Distance_Store;
+
+         begin -- Exists_M
+            Put_Line (Base_Room.Recursive (Position) & " : " & Di'Img & " -> " &
+                      Dn'Img & Position'Img);
+            return Contains (Distance_Store, (Di, Dn));
+         end Exists_M;
+
+         Visited : Room_Sets.Set := Room_Sets.Empty_Set;
+         Search_Q : Queues.Queue;
+         Current, Next : Q_Elements;
+         Np : Coordinates;
+         Found : Boolean := False;
+
+      begin -- Find_Path_R
+         --  Find entry point
+         Current.Position := Opening (Path_Key.Enter_Dir);
+         if not Contains (Base_Room.Recursive, Current.Position) then
+            raise Data_Error with "Entrance R not found " &
+              Path_Key.Enter_Dir 'Img;
+         end if; -- not Contains (Base_Room.Mundane, Current.Position)
+         Include (Visited, Current.Position);
+         for D in Directions loop
+            Current.Route := Routes.Empty_List;
+            if Exists_M (Room_Store, Base_Room, Current.Position,
+              Path_Key.Enter_Dir, D)
+            then
+               Append (Current.Route,
+                       (Base_Room.Recursive (Current.Position), D));
+               Search_Q.Enqueue (Current);
+               Put_Line ("Enqueue : " & Current'Img);
+            end if; -- Exists_M (Room_Store, Base_Room, Current.Position, ...
+         end loop; -- D Directions
+         Put_Line ("######## End Init ########");
+         while Search_Q.Current_Use > 0 and then not Found loop
+            Search_Q.Dequeue (Current);
+            Put_Line ("Dequeue : " & Current'Img);
+            case Path_Key.Exit_Dir is
+               when Up =>
+                  Found := Current.Position = Opening (Down);
+               when Down =>
+                  Found := Current.Position = Opening (Up);
+               when Left =>
+                  Found := Current.Position = Opening (Right);
+               when Right =>
+                  Found := Current.Position = Opening (Left);
+            end case; -- Path_Key.Exit_Dir
+            if Found then
+               Append (Current.Route, (Base_Room.Recursive (Current.Position),
+                                       Path_Key.Exit_Dir));
+               Insert (Base_Room.Route_Store, Path_Key,
+                       Copy (Current.Route));
+            else
+               --  Continue searching
+               for Dn in Directions loop
+                  Np := Current.Position + Offset (Dn);
+                  if Contains (Base_Room.Recursive, Np) and then
+                    not Contains (Visited, Np) and then
+                    Exists_M (Room_Store, Base_Room, Np,
+                              Last_Element (Current.Route).Exit_Dir, Dn)
+                  then
+                     Next.Position := Np;
+                     Next.Route := Copy (Current.Route);
+                     Append (Next.Route,
+                             (Base_Room.Recursive (Np), Dn));
+                     Include (Visited, Np);
+                     Search_Q.Enqueue (Next);
+                  end if; -- Contains (Base_Room.Mundane, Np) and then ...
+               end loop; -- Dn in Directions
+            end if; -- Found
+         end loop; -- Search_Q.Current_Use > 0 and then not Found
+      end Find_Path_R;
 
    begin -- Update
       for R of Room_Store loop
-         Clear (R.Path_Store);
-         for Enter_Dir in Room_Directions loop
-            for Exit_Dir in Room_Directions loop
+         Clear (R.Distance_Store);
+         Clear (R.Route_Store);
+         for Enter_Dir in Directions loop
+            for Exit_Dir in Directions loop
                if not ((Enter_Dir = Up and then Exit_Dir = Down) or else
-                       (Enter_Dir = Down and then Exit_Dir = Up))
+                       (Enter_Dir = Down and then Exit_Dir = Up) or else
+                       (Enter_Dir = Left and then Exit_Dir = Right) or else
+                       (Enter_Dir = Right and then Exit_Dir = Left))
                   --  No direct reversal s of direction
                then
-                  Find_Path (R, (Enter_Dir, Exit_Dir));
+                  Find_Path_M (R, (Enter_Dir, Exit_Dir), Opening);
                end if; -- not (Enter_Dir = Up and then Exit_Dir = Down) ...
-            end loop; -- Exit_Dir in Room_Directions
-         end loop; -- Enter_Dir in Room_Directions
+            end loop; --  Exit_Dir in Directions
+         end loop; --  Enter_Dir in Directions
+      end loop; -- R of Room_Store
+      --  All the mundane rooms must be processed before considering the paths
+      --  through the recursive rooms.
+      for R of Room_Store loop
+         Put (R);
+         for Enter_Dir in Directions loop
+            for Exit_Dir in Directions loop
+               if not ((Enter_Dir = Up and then Exit_Dir = Down) or else
+                       (Enter_Dir = Down and then Exit_Dir = Up) or else
+                       (Enter_Dir = Left and then Exit_Dir = Right) or else
+                       (Enter_Dir = Right and then Exit_Dir = Left))
+                  --  No direct reversal s of direction
+               then
+                  Find_Path_R (Room_Store, R, (Enter_Dir, Exit_Dir), Opening);
+               end if; -- not (Enter_Dir = Up and then Exit_Dir = Down) ...
+            end loop; --  Exit_Dir in Directions
+         end loop; --  Enter_Dir in Directions
       end loop; -- R of Room_Store
    end Update;
 
-   procedure Put (Room_Store : in Room_Stores.Map;
-                  X_Size, Y_Size : Ordinates) is
+   function Expanded (Room_Store : in Room_Stores.Map;
+                      Top_Level_Room : in Room_Ids;
+                      Max_Level : in Levels) return Distances is
 
-      --  Displays the rooms in a similar format as the input file.
-      --  Includes the Path_Store.
+      --  This function effectively only expands the actual path taken and only
+      --  one level at a time.
 
-   begin -- Put
-      for R in Iterate (Room_Store) loop
-         declare -- declare Room
-            Room : Base_Rooms renames Room_Store (R);
-         begin -- declare Room
-            New_Line;
-            Put_Line ("Room """ & Key (R) & """:");
-            New_Line;
-            for Y in Ordinates range 1 .. Y_Size loop
-               for X in Ordinates range 1 .. X_Size loop
-                  Put (Element (Room.Recursive, (X, Y)));
-               end loop; -- X in Ordinates range 1 .. X_Size
-               New_Line;
-            end loop; -- Y in Ordinates range 1 .. Y_Size
-            New_Line;
-            for Y in Ordinates range 1 .. Y_Size loop
-               for X in Ordinates range 1 .. X_Size loop
-                  if Contains (Room.Mundane, (X, Y)) then
-                     Put ('.');
-                  else
-                     Put ('#');
-                  end if; -- Contains (Room.Mundane, (X, Y))
-               end loop; -- X in Ordinates range 1 .. X_Size
-               New_Line;
-            end loop; -- Y in Ordinates range 1 .. Y_Size
-            New_Line;
-            Put_Line ("Path_Store");
-            for P in Iterate (Room.Path_Store) loop
-               Put_Line (Key (P).Enter_Dir'Img & " -> " & Key (P).Exit_Dir'Img
-                         & " :" & Element (P)'Img);
-            end loop; -- P in Iterate (Room.Path_Store)
-         end; -- declare Room
-      end loop; -- R in Iterate (Room_Store)
-      New_Line;
-      Put_Line ("Room Size");
-      Put_Line ("X_Size :" & X_Size'Img & " Y_Size :" & Y_Size'Img);
-   end Put;
+      type Q_Elements is record
+         Level : Levels;
+         Room_Id : Room_Ids;
+         Position : Coordinates;
+      end record; -- Q_Elements
+
+      package Q_Int is new
+         Ada.Containers.Synchronized_Queue_Interfaces (Q_Elements);
+
+      package Queues is new
+         Ada.Containers.Unbounded_Synchronized_Queues (Q_Int);
+      use Queues;
+
+      Current, Next : Q_Elements;
+      Queue : Queues.Queue;
+      Result : Distances := 0;
+
+   begin -- Expanded
+      -- Current.Level := Levels'First;
+      -- Current.Path_Key.Enter_Dir := Right;
+      -- for P of Room_Store (Top_Level_Room).Path_Store ((Right, Right)) loop
+      --    Current.Path_Key.Exit_Dir := P.Exit_Dir;
+      --    Current.Room_Id := P.Room_Id;
+      --    Queue.Enqueue (Current);
+      --    Current.Path_Key.Enter_Dir := Current.Path_Key.Exit_Dir;
+      --    --  The exit direction from the current room becomes the entrance
+      --    --  direction for the next room.
+      -- end loop; -- P of Room_Store (Top_Level_Room).Path_Store ((Right, Right))
+      -- while Queue.Current_Use > 0 loop
+      --    Queue.Dequeue (Current);
+      --    Put_Line (Current'Img);
+      --    if Current.Level = Max_Level then
+      --       Result := @ + Distances (Length (Room_Store (Current.Room_Id).
+      --                                        Path_Store (Current.Path_Key)));
+      --    else
+      --       Next.Level := Current.Level + 1;
+      --       Next.Path_Key.Enter_Dir := Current.Path_Key.Enter_Dir;
+      --       for P of Room_Store (Current.Room_Id).
+      --         Path_Store (Current.Path_Key)
+      --       loop
+      --          Next.Path_Key.Exit_Dir := P.Exit_Dir;
+      --          Next.Room_Id := P.Room_Id;
+      --          Queue.Enqueue (Next);
+      --          Next.Path_Key.Enter_Dir := Next.Path_Key.Exit_Dir;
+      --       end loop; -- P of Room_Store (Current.Room_Id) ...
+      --    end if; -- Current.Level = Max_Level
+      -- end loop; -- Queue.Current_Use > 0
+      return Result;
+   end Expanded;
 
    Room_Store : Room_Stores.Map;
    X_Size, Y_Size : Ordinates;
+   Opening : Openings;
+   Max_Level : Levels;
 
 begin -- December_12
-   Read_Input (Room_Store, X_Size, Y_Size);
-   Update (Room_Store, X_Size, Y_Size);
-   Put (Room_Store, X_Size, Y_Size);
-   Put_Line ("Answer :");
+   Read_Input (Room_Store, X_Size, Y_Size, Max_Level);
+   Put_Line ("Room Size");
+   Put_Line ("X_Size :" & X_Size'Img & " Y_Size :" & Y_Size'Img);
+   New_Line;
+   --  Observation all openings are in the middle of each mundane room.
+   --  Directions refer to the side  mundane room, opposites apply
+   --  for exit directions
+   Opening := [Left => (1, (Y_Size + 1) / 2),
+               Right => (X_Size, (Y_Size + 1) / 2),
+               Up => ((X_Size + 1) / 2, Y_Size),
+               Down => ((X_Size + 1) / 2, 1)];
+   Update (Room_Store, X_Size, Y_Size, Opening);
+   for R in Iterate (Room_Store) loop
+      Put_Line ("Room """ & Key (R) & """:");
+      Put (Element (R));
+   end loop; -- R in Iterate (Room_Store)
+   Put_Line ("Answer :" & Expanded (Room_Store, Top_Room, Max_Level)'Img);
    Put_CPU_Time;
 end December_12;
